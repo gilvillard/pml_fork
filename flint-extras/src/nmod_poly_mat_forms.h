@@ -1,5 +1,6 @@
 /*
     Copyright (C) 2025 Vincent Neiger, Kevin Tran
+    Copyright (C) 2026 Vincent Neiger
 
     This file is part of PML.
 
@@ -142,6 +143,25 @@ typedef enum
  * `NULL` is provided as input for the shift, this is understood as the uniform
  * shift `[0,...,0]` of the right length.
  *
+ * \anchor IntegerSizes
+ * <b>Size of the integers.</b> Degrees, shifts, orders and degree bounds are
+ * `slong` values, and PML computes with them in `slong` arithmetic, without
+ * checking for overflow. Degrees of polynomials which are actually stored are
+ * bounded by their lengths, hence by the available memory: they are always far
+ * below `WORD_MAX` in practice, and this is assumed throughout PML. On the
+ * other hand, shift entries, as well as orders and degree bounds given as
+ * input, may be arbitrary `slong` values. Functions document a condition on
+ * these values which ensures that no overflow occurs (often a simple
+ * sufficient condition, with some margin). These conditions are assumed to
+ * hold and are not checked: if they do not hold, the behaviour is undefined
+ * (signed integer overflow).
+ *
+ * For the functions of this group, the condition is `|shift[j]| + deg(pmat) <
+ * WORD_MAX` for all `j`: it ensures that `deg(pmat[i,j]) + shift[j]`,
+ * `shift[j] - 1` (for zero entries) and `min(shift) - 1` (for zero vectors) are
+ * computed without overflow. Note that the `shift`-degree of a vector is
+ * smaller than `min(shift)` if and only if this vector is zero; the number of
+ * nonzero rows or columns is also given by the return value of the functions.
  */
 //@{
 
@@ -179,6 +199,32 @@ ulong nmod_poly_mat_column_degree_zero(slong *cdeg,
                                        const nmod_poly_mat_t mat,
                                        const slong * shift);
 
+/** Computes the sum `sum` of the entries of the `shift`-row degree of `mat`,
+ * as given by ::nmod_poly_mat_row_degree_zero (in particular, a zero row
+ * contributes `0`, or `min(shift)`). The shift `shift` must be `NULL` or
+ * have (at least) as many elements as the number of columns of `mat`. Return
+ * value: the number of nonzero rows of `mat`. Size of the integers: in
+ * addition to the condition of this group, it is assumed that `mat->r *
+ * (max(|shift|) + deg(mat) + 1) < WORD_MAX`, so that the sum does not
+ * overflow.
+ */
+ulong nmod_poly_mat_row_degree_sum(slong * sum,
+                                   const nmod_poly_mat_t mat,
+                                   const slong * shift);
+
+/** Computes the sum `sum` of the entries of the `shift`-column degree of
+ * `mat`, as given by ::nmod_poly_mat_column_degree_zero (in particular, a zero
+ * column contributes `0`, or `min(shift)`). The shift `shift` must be
+ * `NULL` or have (at least) as many elements as the number of rows of `mat`.
+ * Return value: the number of nonzero columns of `mat`. Size of the
+ * integers: in addition to the condition of this group, it is assumed that
+ * `mat->c * (max(|shift|) + deg(mat) + 1) < WORD_MAX`, so that the sum does
+ * not overflow.
+ */
+ulong nmod_poly_mat_column_degree_sum(slong * sum,
+                                      const nmod_poly_mat_t mat,
+                                      const slong * shift);
+
 //@} // doxygen group: (Shifted) row and column degree
 
 /*------------------------------------------------------------*/
@@ -215,6 +261,11 @@ ulong nmod_poly_mat_column_degree_zero(slong *cdeg,
  *
  * Note: for ROW_UPPER/COLUMN_LOWER, the zero vector has pivot index equal to
  * the length of this vector.
+ *
+ * Size of the integers (see @ref IntegerSizes): these functions compute
+ * shifted degrees `deg(pmat[i,j]) + shift[j]`, and assume the same condition
+ * as in @ref RowAndColumnDegrees, that is, `|shift[j]| + deg(pmat) < WORD_MAX`
+ * for all `j`.
  */
 //@{
 
@@ -323,6 +374,11 @@ void nmod_poly_mat_echelon_pivot_profile(slong * pivind,
  * `shift`-degree matrix of `pmat` is the `m x n` integer matrix whose entry
  * `(i,j)` is `deg(pmat[i][j]) + shift[i]` if `pmat[i][j]` is nonzero, and
  * `shift[i]-1` otherwise.
+ *
+ * Size of the integers (see @ref IntegerSizes): these entries are computed in
+ * `slong` arithmetic before being stored as `fmpz`; this assumes the same
+ * condition as in @ref RowAndColumnDegrees, that is, `|shift[k]| + deg(pmat)
+ * < WORD_MAX` for all `k`.
  */
 //@{
 
@@ -341,6 +397,208 @@ void nmod_poly_mat_degree_matrix_shifted(fmpz_mat_t dmat,
                                          orientation_t orient);
 
 //@} // doxygen group: (Shifted) degree matrix
+
+/** @name Degree bound on the determinant and maximal minors
+ * \anchor DegreeDetBound
+ *
+ * For a square `n x n` polynomial matrix `pmat`, `deg(det(pmat))` is at most
+ * the maximum over all permutations `sigma` of `sum_i deg(pmat[i, sigma(i)])`
+ * (with zero entries excluded, that is, with degree minus infinity for them).
+ * This is the "tropical determinant" of the degree matrix of `pmat`; it is
+ * reached for generic coefficients (indeed the coefficient of this degree in
+ * the determinant is a nonzero polynomial in the leading coefficients of the
+ * entries). For a rectangular `m x n` matrix, the same bound, maximized over
+ * the choice of `min(m,n)` rows (if `m >= n`) or columns (if `m < n`), bounds
+ * the degree of all maximal minors.
+ *
+ * Shifted versions bound the shifted degree of the maximal minors, that is,
+ * the degree of the maximal minors of `pmat * x^shift` (row-wise orientation,
+ * `shift` of length `n`) or of `x^shift * pmat` (column-wise orientation,
+ * `shift` of length `m`), where `x^shift` is the diagonal matrix with entries
+ * `x^shift[k]`. For the minor on rows `I` and columns `J`, this shifted degree
+ * is `deg(det(pmat[I,J])) + sum_{j in J} shift[j]` (row-wise), or
+ * `deg(det(pmat[I,J])) + sum_{i in I} shift[i]` (column-wise). The shift only
+ * matters when it acts on the larger dimension: on the smaller one, all its
+ * indices are in every maximal minor, so it just adds `sum(shift)`. For
+ * example, if `pmat` has full row rank, is `shift`-row reduced and `m <= n`,
+ * the largest shifted degree of its maximal minors (row-wise orientation) is
+ * the sum of its `shift`-row degree.
+ *
+ * This is a maximum weight assignment problem, solved by the Hungarian
+ * method (H. W. Kuhn, "The Hungarian method for the assignment problem",
+ * Naval Research Logistics Quarterly 2, 1955; J. Munkres, "Algorithms for the
+ * assignment and transportation problems", J. SIAM 5, 1957), in its version
+ * with successive shortest augmenting paths and node potentials (N. Tomizawa,
+ * Networks 1, 1971; J. Edmonds and R. M. Karp, J. ACM 19, 1972), in `O(k^2 N)`
+ * integer operations where `k = min(m,n)` and `N = max(m,n)`.
+ *
+ * Using this method for this quantity is classical in several contexts:
+ *  - The bound and an algorithm for it essentially equivalent to the Hungarian
+ *  method already appear in Jacobi's work on the order of systems of ordinary
+ *  differential equations ("Jacobi's bound"; C. G. J.  Jacobi, "De
+ *  investigando ordine systematis aequationum differentialium vulgarium
+ *  cujuscunque", published posthumously in 1865, Gesammelte Werke V, 1890, pp.
+ *  193-216). See F. Ollivier, "Looking for the order of a system of arbitrary
+ *  ordinary differential equations", AAECC 20, 2009 (translation and
+ *  commentary), and H. W. Kuhn, "A tale of three eras: the discovery and
+ *  rediscovery of the Hungarian method", European J. Oper. Res. 219, 2012.
+ *  See also https://arxiv.org/pdf/2109.03620
+ *  - In max-plus algebra, this is the tropical determinant (or permanent),
+ *  computed as an assignment problem (e.g. P. Butkovič, "Max-linear systems:
+ *  theory and algorithms", Springer, 2010; J. Richter-Gebert, B. Sturmfels, T.
+ *  Theobald, "First steps in tropical geometry", Contemp. Math. 2005).
+ *  - For polynomial matrices, it is the first step of Murota's combinatorial
+ *  relaxation for the degree of the determinant, which uses the dual
+ *  potentials to check whether the bound is reached (K. Murota, "Computing the
+ *  degree of determinants via combinatorial relaxation", SIAM J. Comput. 24,
+ *  1995).
+ *
+ * The bound is also called GenericDetBnd in S. Gupta, S. Sarkar, A.
+ * Storjohann, J. Valeriote, "Triangular x-basis decompositions and
+ * derandomization of linear algebra algorithms over K[x]", J. Symbolic Comput.
+ * 47, 2012 (Fact 11), where it is not computed but approximated from below by
+ * a greedy choice. This is commented in more details after
+ * `nmod_poly_mat_degree_det_bound`.
+ */
+//@{
+
+/** Upper bound on the shifted degree of the maximal minors of `pmat` (see
+ * @ref DegreeDetBound). Writing `k = min(m,n)`, this returns the maximum,
+ * over all injective maps `sigma` from the `k` columns to the rows (if `m >=
+ * n`), or from the `k` rows to the columns (if `m < n`), of the sum of the
+ * shifted degrees of the entries selected by `sigma`, where the shifted
+ * degree of entry `(i,j)` is `deg(pmat[i,j]) + shift[j]` if `orient` is
+ * row-wise and `deg(pmat[i,j]) + shift[i]` if it is column-wise (`shift` may
+ * be `NULL`, meaning zero), and where zero entries cannot be selected.
+ *
+ * For example, if `m >= n` and the orientation is column-wise, this bounds
+ * `deg(det(pmat[J,:])) + sum_{i in J} shift[i]` for all `n`-subsets of rows
+ * `J`, with equality for some `J` for generic coefficients.
+ *
+ * Returns `0` if `k == 0`. If there is no such map avoiding zero entries
+ * (which happens if and only if all maximal minors of `pmat` are structurally
+ * zero, and implies that `pmat` does not have full rank), returns `k *
+ * min(shift) - 1`, where `min(shift)` is the minimum of all entries of `shift`
+ * (this is `-1` if `shift` is `NULL`): this is smaller than the value of any
+ * map, and for a square matrix with `shift` `NULL`, it is the degree `-1` of
+ * the zero determinant. If `assign` is not `NULL`, it must have room for `k`
+ * entries, and receives an optimal map if there is one (otherwise, it is not
+ * modified): `assign[j]` is the row of column `j` (if `m >= n`), or
+ * `assign[i]` is the column of row `i` (if `m < n`).
+ *
+ * The degree of `pmat` and the absolute values of the entries of `shift` are
+ * assumed to be at most `WORD_MAX / (16 k)`; this is not checked. This
+ * ensures that no overflow occurs (all integers computed by the algorithm are
+ * at most `6 k B` in absolute value, where `B <= WORD_MAX / (8 k)` is the
+ * largest absolute value of the shifted degrees; see the implementation and
+ * @ref IntegerSizes).
+ *
+ * \todo exactness check via the dual potentials. The algorithm also computes
+ * an optimal solution of the dual problem: integers `p[i]` for the rows and
+ * `q[j]` for the columns, such that the shifted degree of each nonzero entry
+ * `(i,j)` is at most `p[i] + q[j]`, with equality on the returned map, and
+ * whose sum is the returned bound `b`. In the rectangular case, they can be
+ * taken with `p[i] >= 0`, and `p[i] = 0` on the rows not used by the map (if
+ * `m > n`; symmetrically for the columns if `m < n`), which the
+ * implementation provides. Let `A#` be the constant `m x n` matrix whose
+ * entry `(i,j)` is the coefficient of `pmat[i,j]` of degree `p[i] + q[j]`
+ * minus the shift (nonzero only where the inequality is an equality). Then:
+ *  - if `m == n`, the shifted degree of `det(pmat)` is `b` if and only if
+ *  `det(A#) != 0` (otherwise, it is at most `b - 1`). For the row-wise
+ *  orientation, `A#` is the `(shift - q)`-row leading matrix of `pmat`, so
+ *  that this holds if and only if `pmat` is `(shift - q)`-row reduced (with
+ *  `(shift - q)`-row degree `p`), and also if and only if `pmat` is row
+ *  reduced for some shift; similarly, for the column-wise orientation, with
+ *  `(shift - p)`-column reduced.
+ *  - if `m > n`, some maximal minor reaches the bound if and only if `A#` has
+ *  rank `n` and its rows `i` such that `p[i] > 0` are linearly independent
+ *  (symmetrically if `m < n`, with the columns such that `q[j] > 0`).
+ * This costs two constant rank computations once the potentials are returned
+ * (e.g. as optional output arrays). The bound is reached for generic
+ * coefficients, but not always for structured inputs, such as `[[x, x], [x,
+ * x+1]]` (bound 2, determinant `x`); this is the first step of Murota's
+ * combinatorial relaxation. When the check succeeds, the degree of the
+ * determinant, or the largest degree of maximal minors, is known exactly
+ * without reducing `pmat`. Besides, for a square matrix and `shift` `NULL`,
+ * the bound is at most `min(|rdeg|, |cdeg|)` and can be much smaller (e.g.
+ * `[[x^5, 1], [1, 0]]`: bound 0, while `|rdeg| = |cdeg| = 5`), so it could
+ * replace this quantity e.g. in `nmod_poly_mat_det_geometric`. */
+slong nmod_poly_mat_degree_det_bound(slong * assign,
+                                     const nmod_poly_mat_t pmat,
+                                     const slong * shift,
+                                     orientation_t orient);
+
+/* Link with partial linearization (notes for future work)
+ *
+ * \todo to be checked, summarize by Claude Opus 5.5
+ *
+ * Reference: [GSSV12] S. Gupta, S. Sarkar, A. Storjohann, J. Valeriote,
+ * "Triangular x-basis decompositions and derandomization of linear algebra
+ * algorithms over K[x]", J. Symbolic Comput. 47(4), 2012, Section 6.
+ *
+ * - [GSSV12, Fact 11] defines GenericDetBnd(A) = max over permutations sigma
+ *   of sum_i deg(A[i, sigma(i)]), that is, the quantity computed by
+ *   nmod_poly_mat_degree_det_bound (square case, no shift).
+ *
+ * - [GSSV12, Corollary 3] (partial linearization of both rows and columns)
+ *   does not compute it. It permutes A greedily (sorting the entries by
+ *   degree) so that d_i = deg(A[i,i]) bounds the degrees in the trailing
+ *   submatrix A[i:n, i:n], hence deg(A[i,j]) <= max(d_i, d_j); it sets E =
+ *   sum_i d_i, d = ceil(E/n), takes e_i minimal with d_i <= (e_i + 1) d,
+ *   and applies column linearization then row linearization with the same
+ *   e_i, adding 2 sum_i e_i < 2n rows and columns, with degree at most d.
+ *   The stated bound deg(D) <= ceil(GenericDetBnd(A) / n) relies on E <=
+ *   GenericDetBnd(A), which holds if zero entries are counted with degree 0,
+ *   but not if they are excluded (degree -infinity), as in this function.
+ *   Example: A = [[x^5, 1], [1, 0]], det(A) = -1: GenericDetBnd(A) = 0 (zero
+ *   entries excluded) while E = 5; and no constant D can have the
+ *   nonconstant A^{-1} as a principal submatrix of D^{-1}.
+ *
+ * - The quantity relevant for partial linearization: splitting row i into
+ *   e_i + 1 rows and column j into f_j + 1 columns ([GSSV12, Theorem 10],
+ *   applied to columns and then to rows) gives degree at most d if and only
+ *   if deg(A[i,j]) <= d (1 + e_i + f_j) for all nonzero entries. This is a
+ *   NONNEGATIVE cover p_i + q_j >= deg(A[i,j]), p, q >= 0, whose minimal
+ *   value sum(p) + sum(q) is, by the König-Egerváry theorem, the maximum
+ *   weight of a (not necessarily perfect) matching, denoted MWM; for
+ *   degrees >= 0, it equals GenericDetBnd with zero entries counted with
+ *   degree 0. The dual potentials of this function form a cover with
+ *   entries of any sign, of value GDB (this function's bound) <= MWM;
+ *   negative potentials cannot be realized by splitting, but they can by
+ *   shifts (see the reducedness interpretation in the \todo above). In
+ *   summary: GDB <= MWM <= min(|rdeg|, |cdeg|, 2E) and E <= MWM <= 2E (the
+ *   greedy choice is a 1/2-approximation; it depends on tie-breaking).
+ *   Column linearization ([GSSV12, Corollary 2]) is the cover (0, cdeg), row
+ *   linearization ([GSSV12, Example 3]) is (rdeg, 0), and Corollary 3 uses
+ *   a "hook" cover of value 2E. So E, within a factor 2 of MWM, has the
+ *   right order of magnitude; GDB can be much smaller (e.g. unimodular
+ *   matrices) but this cannot be exploited by linearization.
+ *
+ * - Optimal split counts, for a target degree d: the minimum of sum(e) +
+ *   sum(f) under e_i + f_j >= ceil(deg(A[i,j]) / d) - 1 (nonzero entries,
+ *   e, f >= 0 integers) is, again by König-Egerváry, the maximum weight of a
+ *   matching with weights max(0, ceil(deg(A[i,j]) / d) - 1). It can be
+ *   computed by the assignment algorithm used here (zero entries with weight
+ *   0, and a nonnegative optimal dual, obtained e.g. by adding k dummy jobs
+ *   of weight 0), and the dual gives the e_i and f_j. Guarantees: this is at
+ *   most the 2 sum_i e_i of [GSSV12, Corollary 3], and less than MWM / d;
+ *   hence fewer than 2n extra rows and columns at degree ceil(MWM / n) <=
+ *   ceil(2E / n), and never worse than [GSSV12] at its degree ceil(E / n).
+ *   Quick experiment (n = 40, at d = ceil(E/n); extra dimension of
+ *   [GSSV12, Cor. 3] vs optimal): random dense 50 vs 30; random with density
+ *   0.1: 54 vs 29; deg(A[i,j]) = r_i + c_j: 40 vs 35; one heavy row and
+ *   column: 76 vs 38; diagonal: 40 vs 20; [[x^50 I, I], [I, 0]]: 40 vs 20.
+ *   Equivalently, the extra dimension of [GSSV12] is reached at about 0.55 to
+ *   0.8 times their degree; the gain mainly comes from not splitting both
+ *   row i and column i.
+ *
+ * \todo when designing partial linearization functions, reuse this
+ * assignment algorithm to compute optimal split counts as above (this
+ * requires outputting the dual potentials, and a variant counting zero
+ * entries with weight 0).
+ */
+
+//@} // doxygen group: Degree bound on the determinant and maximal minors
 
 /*------------------------------------------------------------*/
 /*------------------------------------------------------------*/
@@ -375,6 +633,14 @@ void nmod_poly_mat_degree_matrix_shifted(fmpz_mat_t dmat,
  * check whether `shift` has the right length. Most functions accept that
  * `NULL` is provided as input for the shift, this is understood as the uniform
  * shift `[0,...,0]` of the right length.
+ *
+ * Size of the integers (see @ref IntegerSizes): besides the shifted row
+ * (resp. column) degree, which requires `|shift[k]| + deg(pmat) < WORD_MAX`
+ * for all `k` (see @ref RowAndColumnDegrees), the computation involves the
+ * differences `rdeg[i] - shift[j]` (resp. `cdeg[j] - shift[i]`), which are at
+ * most `deg(pmat) + max(shift) - min(shift)`; this is also assumed to be less
+ * than `WORD_MAX`. For example, both conditions hold if `|shift[k]| <=
+ * WORD_MAX / 4` for all `k`.
  *
  * \todo minor enhancement: offer row-wise (resp column-wise) leading matrix
  * when the row degree (resp. column degree) is already known
@@ -439,7 +705,7 @@ void nmod_poly_mat_leading_matrix(nmod_mat_t lmat,
  * - there is no zero row above a nonzero row (possible zero rows are grouped
  *   at the bottom),
  * - let r be the number of nonzero rows (thus at indices 0,...,r-1) and let
- *   j_i be the index of the rightmost nonzero entry in row i for 0 <= i < r,
+ *   j_i be the index of the leftmost nonzero entry in row i for 0 <= i < r,
  *   then j_0 < ... < j_{r-1}.
  * ==> equivalently: the row-wise upper echelon pivot profile of the matrix is
  * increasing, excepting zero rows
@@ -458,6 +724,12 @@ void nmod_poly_mat_leading_matrix(nmod_mat_t lmat,
  * `NULL` is provided as input for the shift, this is understood as the uniform
  * shift `[0,...,0]` of the right length.
  *
+ * Size of the integers (see @ref IntegerSizes): the functions with a `shift`
+ * parameter rely on shifted degrees and pivots, and assume `|shift[k]| +
+ * deg(mat) < WORD_MAX` for all `k` (see @ref Pivots);
+ * ::nmod_poly_mat_is_reduced relies on the shifted leading matrix and assumes
+ * in addition `deg(mat) + max(shift) - min(shift) < WORD_MAX` (see @ref
+ * LeadingMatrix).
  */
 //@{
 
@@ -510,7 +782,7 @@ int nmod_poly_mat_is_form(const nmod_poly_mat_t mat,
     if (form == ECHELON)
         return nmod_poly_mat_is_echelon(mat, orient);
     if (form == HERMITE)
-        return nmod_poly_mat_is_echelon(mat, orient);
+        return nmod_poly_mat_is_hermite(mat, orient);
     flint_throw(FLINT_ERROR, "Exception (nmod_poly_mat_is_form). Requested form not implemented.");
 }
 
@@ -529,7 +801,9 @@ int nmod_poly_mat_is_form(const nmod_poly_mat_t mat,
  * See @ref MatrixForms for definitions
  *
  * Transforms ``mat`` in place to a row-wise, upper row echelon form, and
- * returns the rank of ``mat``.
+ * returns the rank of ``mat``. Exception: ::nmod_poly_mat_uref_matrixgcd_iter
+ * requires a generic column rank profile and returns a negative value if the
+ * input does not have one.
  *
  *   ..``tsf``. If ``tsf`` is not NULL, the same unimodular left-operations
  *   applied to ``mat`` are performed on ``tsf`` (which must therefore have as
@@ -591,7 +865,15 @@ slong nmod_poly_mat_uref_lex_xgcd(nmod_poly_mat_t mat,
  * determinant of the applied unimodular transformation (which transforms
  * the input into the output). The latter determinant is +1 or -1.
  *
- * \todo row rank profile rrp not supported yet
+ * Returned value: if the column rank profile of ``mat`` is the generic one,
+ * that is, ``(0, 1, ..., r-1)`` where ``r`` is the rank of ``mat``, the
+ * function computes the upper row echelon form as described above and returns
+ * ``r``. Otherwise, it stops as soon as it detects this and returns ``-k`` for
+ * some ``1 <= k <= r``; then ``mat`` is not in echelon form, and the contents
+ * of ``pivind`` and ``rrp`` are unspecified.
+ *
+ * If not NULL, ``rrp`` is filled with the row rank profile of the input
+ * matrix, as described above, when the returned value is nonnegative.
  * 
  * \todo to be implemented: an early detection based on known determinantal
  * degree (or sum of pivot degree) could be added so that as soon as only
@@ -618,7 +900,9 @@ slong nmod_poly_mat_uref_matrixgcd_iter(nmod_poly_mat_t mat,
  * See @ref MatrixForms for definitions
  *
  * Transforms ``mat`` in place to its row-wise, upper Hermite normal form, and
- * returns the rank of ``mat``.
+ * returns the rank of ``mat``. Exception: ::nmod_poly_mat_hnf_ur_matrixgcd_iter
+ * requires a generic column rank profile and returns a negative value if the
+ * input does not have one.
  *
  * Input parameters are the same as for echelon forms, see @ref EchelonForms.
  *
@@ -689,7 +973,10 @@ slong nmod_poly_mat_hnf_ur_lex_xgcd(nmod_poly_mat_t mat,
  * determinant of the applied unimodular transformation (which transforms
  * the input into the output).
  *
- * \todo rrp not well supported yet
+ * Returned value: as for ::nmod_poly_mat_uref_matrixgcd_iter. When it is
+ * negative, the input does not have a generic column rank profile and ``mat``
+ * is not in Hermite normal form.
+ *
  * \todo udet not supported: has to be updated during normalization
  * \todo should test for rk < 0 (non generic CRP) and proceed accordingly
  */
@@ -707,6 +994,142 @@ slong nmod_poly_mat_hnf_ur_matrixgcd_iter(nmod_poly_mat_t mat,
 }
 
 //@} // doxygen group: Computing Hermite normal form
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* DIAGONAL OF HERMITE NORMAL FORM                            */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+/** @name Diagonal entries of the Hermite normal form
+ * See @ref MatrixForms for definitions
+ *
+ * For a square, nonsingular matrix ``pmat``, these functions compute the
+ * diagonal entries of its Hermite normal form, without computing the Hermite
+ * form itself. The output ``diag`` must be an array of ``pmat->r``
+ * polynomials initialized with modulus ``pmat->modulus``, which are not
+ * entries of ``pmat``. The return value is 1 if ``pmat`` is nonsingular, in
+ * which case ``diag[i]`` is the ``i``-th diagonal entry of the Hermite form;
+ * and it is 0 if ``pmat`` is singular, in which case the entries of ``diag``
+ * are undefined.
+ *
+ * Size of the integers (see @ref IntegerSizes): no shift is given as input;
+ * the conditions are those of ::nmod_poly_mat_kernel_zls_approx (with the
+ * row degree of the current matrix as shift), of
+ * ::_nmod_poly_mat_row_basis_zl and of
+ * ::_nmod_poly_mat_row_basis_certify_unimodular, for the matrices
+ * encountered in the recursion; they only involve degrees and dimensions,
+ * and hold in practice.
+ */
+//@{
+
+/** Dimension bound for the Mulders-Storjohann base case of
+ * ::nmod_poly_mat_hnf_diagonal_lnz: the recursion stops for matrices of
+ * dimension `n` at most #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_DIM such that `n *
+ * deg` is at most #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_NDEG. Rough values from
+ * timings on an Intel Xeon (AVX-512) with a 60-bit prime: the base case is
+ * 1.6-2.2x faster than the recursion for `n <= 16`, and 1.1-1.4x for `n =
+ * 24`.
+ * \todo thresholds to be retuned and tested on a few machines
+ * \todo `n * deg` uses the maximum degree, which misjudges unbalanced
+ * inputs: with one row of high degree, the recursion is much slower than
+ * the Mulders-Storjohann triangularization, at all dimensions (Apple M4:
+ * row 0 of degree < d and other rows of degree < 2, d >= 20-40, n up to
+ * 256: 10-40x slower than ::nmod_poly_mat_det_iter; with one column of high
+ * degree, up to 3x), the kernel basis computation dominating since its
+ * approximation order follows the maximum row degree. For uniform degrees,
+ * one recursion step already beats the base case from n = 12 (up to 2x
+ * at n = 24), so the dimension bound is too high. When retuning, consider
+ * a rule on n, the maximum degree md and D = min(sum of row degrees, sum
+ * of column degrees), e.g. base case iff (n <= 6 and n * md <= 480) or
+ * (n * md >= 3 D and D <= 8 md), which was within 1.25x of the best on
+ * 850 of 886 measured inputs (M4, 30- and 60-bit primes).
+ * */
+#define NMOD_POLY_MAT_HNF_DIAGONAL_ITER_DIM 24
+
+/** See #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_DIM */
+#define NMOD_POLY_MAT_HNF_DIAGONAL_ITER_NDEG 480
+
+/** Diagonal entries of the lower row-wise Hermite normal form (ROW_LOWER),
+ * using a row-wise version of the triangularization algorithm of
+ *   George Labahn, Vincent Neiger, Wei Zhou -- "Fast, deterministic
+ *   computation of the Hermite normal form and determinant of a polynomial
+ *   matrix", Journal of Complexity 42, 2017 -- arxiv.org/abs/1607.04176
+ *
+ * Write pmat = [F_L | F_R] with F_L having ceil(n/2) columns, s =
+ * rdeg(pmat), K an s-minimal left kernel basis of F_R and R a row basis of
+ * F_R. Then the diagonal is formed by the diagonal of the Hermite form of K
+ * * F_L followed by the diagonal of the Hermite form of R, and both are
+ * computed recursively.
+ *
+ * The row basis R is computed only when it may be non-unimodular: from the
+ * shifted row degree of K and the degrees in F_R, the function
+ * ::_nmod_poly_mat_row_basis_certify_unimodular may certify that R is
+ * unimodular, and then the corresponding diagonal entries are all 1. At the
+ * top level of the recursion, this certificate succeeds for generic matrices
+ * with any given degree pattern. At deeper levels, the matrix K * F_L is not
+ * generic; the certificate was observed to succeed at all levels for generic
+ * matrices with uniform, row-wise or column-wise degrees, in which case the
+ * whole computation consists of a kernel basis computation and a product at
+ * each level of the recursion, and the computed diagonal is (det(pmat), 1,
+ * ..., 1) up to normalization.
+ *
+ * When R must be computed, this is done by the iterative weak Popov form
+ * algorithm if m * deg(F_R) is at most
+ * #NMOD_POLY_MAT_ROW_BASIS_WEAK_POPOV_THRES (with m = floor(n/2) the number
+ * of columns of F_R), and otherwise by the Zhou-Labahn approach reusing the
+ * kernel basis K (see ::_nmod_poly_mat_row_basis_zl). Besides, for small
+ * matrices (see #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_DIM), the recursion stops:
+ * the Mulders-Storjohann triangularization (see
+ * ::_nmod_poly_mat_upper_triangularize_iter) yields an upper triangular
+ * matrix through unimodular row operations, so that its diagonal is that of
+ * the upper Hermite form up to normalization; applied to the matrix with
+ * reversed rows and columns, it gives the lower Hermite diagonal in reverse
+ * order.
+ *
+ * \todo the certificate may fail at deeper levels of the recursion while R
+ * is unimodular (observed for generic matrices with some non-uniform degree
+ * patterns, in 1-7% of the steps), which costs a row basis computation
+ * and a recursive call returning (1, ..., 1); to be taken into account when
+ * tuning
+ *
+ * \todo the kernel basis computation and the product K * F_L do not exploit
+ * unbalanced degrees (the approximation order of the kernel basis follows the
+ * maximum row degree, and K may have unbalanced degrees); the cost bound of
+ * LNZ17 for inputs with unbalanced degrees requires partial linearization
+ * techniques, which are not available yet
+ *
+ * \todo similarly to what happens in ZLS15 inversion, there may be situations
+ * where one wants to store intermediate kernel bases
+ */
+int nmod_poly_mat_hnf_diagonal_lnz(nmod_poly_struct * diag,
+                                   const nmod_poly_mat_t pmat);
+
+/** Same as ::nmod_poly_mat_hnf_diagonal_lnz, with the threshold
+ * #NMOD_POLY_MAT_ROW_BASIS_WEAK_POPOV_THRES replaced by ``wp_thres`` (a
+ * negative value means that the Zhou-Labahn approach is always used for row
+ * bases), and the thresholds #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_DIM on n and
+ * #NMOD_POLY_MAT_HNF_DIAGONAL_ITER_NDEG on n * deg for the Mulders-Storjohann
+ * base case replaced by ``iter_dim`` and ``iter_thres`` (a negative value of
+ * ``iter_thres`` means that this base case is never used). Meant for testing
+ * and tuning; for example, ``iter_dim = min(n - 1, ITER_DIM)`` performs one
+ * step of the recursion at the top level and uses the default thresholds
+ * below. */
+int _nmod_poly_mat_hnf_diagonal_lnz(nmod_poly_struct * diag,
+                                    const nmod_poly_mat_t pmat,
+                                    slong wp_thres,
+                                    slong iter_dim,
+                                    slong iter_thres);
+
+/** Diagonal entries of the Hermite normal form for the orientation
+ * ``orient`` (see @ref orientation_t). This is obtained from
+ * ::nmod_poly_mat_hnf_diagonal_lnz by transposition and/or by reversing the
+ * order of rows and columns. */
+int nmod_poly_mat_hnf_diagonal(nmod_poly_struct * diag,
+                               const nmod_poly_mat_t pmat,
+                               orientation_t orient);
+
+//@} // doxygen group: Diagonal of Hermite normal form
 
 // TODO mod det version (see e.g. Domich) ? quite often for nmod_poly_mat's,
 // computing the determinant is not really easier than computing the HNF...
@@ -728,6 +1151,14 @@ slong nmod_poly_mat_hnf_ur_matrixgcd_iter(nmod_poly_mat_t mat,
 
 /** @name Computing weak Popov form
  * See @ref MatrixForms for definitions
+ *
+ * Size of the integers (see @ref IntegerSizes): these functions compute
+ * shifted pivots, and assume `|shift[k]| + deg(mat) < WORD_MAX` for all `k`,
+ * where `mat` is the input matrix (see @ref Pivots). This is enough for the
+ * whole computation, since the shifted degree of a row never increases.
+ * However, note that the degrees of the entries may increase, up to
+ * `deg(mat) + max(shift) - min(shift)` (in the transformed matrix, the entry
+ * `(i,j)` has degree at most the `shift`-degree of row `i` minus `shift[j]`).
  */
 //@{
 
@@ -741,6 +1172,9 @@ slong nmod_poly_mat_hnf_ur_matrixgcd_iter(nmod_poly_mat_t mat,
  * is no check that this is the case. Returns a non-ordered weak Popov form,
  * with zero rows not removed; possible zero rows are all grouped at the bottom
  * of the output matrix.
+ *
+ * Returned value: the rank of the submatrix ``submat`` described below, unless
+ * the computation stopped early (see ``early_exit_zr``).
  *
  * .. ``shift``: shift for the shifted weak Popov form. The fact that the
  * length is valid is not tested.
@@ -785,7 +1219,8 @@ slong nmod_poly_mat_hnf_ur_matrixgcd_iter(nmod_poly_mat_t mat,
  *   transformation will be applied to its rows rstart:rstart+rdim
  *   ... pivind must be allocated with at least rdim entries; its first rdim
  *   entries will be populated with the shifted pivot index of the output weak
- *   Popov form (undefined behaviour for entries beyond rdim)
+ *   Popov form, as column indices of submat, i.e. in 0..cdim-1 (pivot index
+ *   cstart + pivind[i] in mat); undefined behaviour for entries beyond rdim
  *   ... rrp  must be NULL or allocated with >= rank(submat) entries, it will
  *   eventually contain the row rank profile of submat as its first
  *   ``rank(submat)`` entries

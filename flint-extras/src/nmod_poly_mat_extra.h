@@ -51,20 +51,18 @@
 #include "nmod_poly_mat_approximant.h"
 // #include "nmod_poly_mat_interpolant.h"
 
-// #include "nmod_poly_mat_determinant.h"
+#include "nmod_poly_mat_determinant.h"
 
-// #include "nmod_poly_mat_inverse.h"
-// #include "nmod_poly_mat_linsolve.h"
+#include "nmod_poly_mat_inverse.h"
+#include "nmod_poly_mat_linsolve.h"
 
 // #include "nmod_poly_mat_linearization.h"
 
-#include "nmod_poly_mat_dixon.h"
-
 #include "nmod_poly_mat_kernel.h"
+#include "nmod_poly_mat_relation_basis.h"
 
+#include "nmod_poly_mat_row_basis.h"
 
-/* TODO move in suitable header */
-void nmod_poly_mat_det_iter(nmod_poly_t det, nmod_poly_mat_t mat);
 
 // TODO implem + doc
 //slong nmod_poly_mat_linsolve_mulders_storjohann(nmod_poly_mat_t mat);

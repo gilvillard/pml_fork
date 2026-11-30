@@ -1,8 +1,7 @@
 /*
-    Copyright (C) 2025 Vincent Neiger
+    Copyright (C) 2026 Vincent Neiger
 
-    This file is part of PML. It is adapted from the files src/flint.h.in
-    in FLINT (GNU LGPL version 3 or later).
+    This file is part of PML.
 
     PML is free software: you can redistribute it and/or modify it under
     the terms of the GNU General Public License version 2.0 (GPL-2.0-or-later)
@@ -13,18 +12,21 @@
 
 /* Include functions *********************************************************/
 
-#include "t-nullspace.c"
-#include "t-pluq.c"
+#include "t-charpoly_lnz_block_krylov.c"
+#include "t-krylov_basis.c"
+#include "t-rand.c"
+#include "t-rref_rows.c"
 
 /* Array of test functions ***************************************************/
 
 test_struct tests[] =
 {
-    TEST_FUNCTION(nmod_mat_left_nullspace),
-    TEST_FUNCTION(nmod_mat_pluq),
+    TEST_FUNCTION(nmod_mat_charpoly_lnz_block_krylov),
+    TEST_FUNCTION(nmod_mat_krylov_basis),
+    TEST_FUNCTION(nmod_mat_rand),
+    TEST_FUNCTION(nmod_mat_rref_rows),
 };
 
 /* main function *************************************************************/
 
 TEST_MAIN(tests)
-

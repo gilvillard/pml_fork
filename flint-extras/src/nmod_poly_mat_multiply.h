@@ -20,8 +20,11 @@
 
 /* for Vandermonde1, we need 0, ..., len-1 to be distinct points in Z/modn Z */
 #define NMOD_POLY_CAN_USE_VANDERMONDE1(modn, len) ((modn) >= (ulong)(len))
-/* for Vandermonde2, we need 1**2, 2**2, ..., len**2 to be distinct points in Z/modn Z */
-#define NMOD_POLY_CAN_USE_VANDERMONDE2(modn, len) ((modn) >= UWORD(2)*(len))
+/* for Vandermonde2, we need 1**2, 2**2, ..., len**2 to be distinct points in
+   Z/modn Z, and 2 to be invertible; for modn prime, this is modn odd and
+   modn >= 2*len (the parity test only excludes modn == 2, len <= 1) */
+#define NMOD_POLY_CAN_USE_VANDERMONDE2(modn, len) \
+    (((modn) & UWORD(1)) && (modn) >= UWORD(2)*(len))
 /* for Waksman, we need 2 to be invertible in Z/modn Z, i.e. modn odd */
 #define NMOD_POLY_MAT_CAN_USE_WAKSMAN(modn) (((modn) & UWORD(1)) != 0)
 
@@ -33,7 +36,8 @@
  *  where len == max_length(A) + max_length(B) - 1
  *     (for Z/pZ, equivalent to cardinality >= len, see NMOD_POLY_CAN_USE_VANDERMONDE1)
  *  v2 requires that the field contains distinct points 1**2, 2**2, ..., len**2
- *     (for Z/pZ, equivalent to cardinality >= 2 * len, see NMOD_POLY_CAN_USE_VANDERMONDE2)
+ *     and has characteristic != 2
+ *     (for Z/pZ, equivalent to p odd and p >= 2 * len, see NMOD_POLY_CAN_USE_VANDERMONDE2)
  */
 void nmod_poly_mat_mul_vandermonde1(nmod_poly_mat_t C, const nmod_poly_mat_t A, const nmod_poly_mat_t B);
 void nmod_poly_mat_mul_vandermonde2(nmod_poly_mat_t C, const nmod_poly_mat_t A, const nmod_poly_mat_t B);
@@ -123,13 +127,15 @@ void nmod_poly_mat_multiply(nmod_poly_mat_t res, const nmod_poly_mat_t pmat1, co
  *
  * TODO faster matrix eval/interp by better handling the memory aspects
 
- * TODO for naive, add and use function for combined shift+truncate
- *
  * TODO improve the case of constant pmat1 or pmat2, currently no specific function
  */
 
 /** general interface
- * tries a few reductions and calls _nmod_poly_mat_mulmid */
+ * truncates the operands at nhi, drops the useless low coefficients of one
+ * of them (see the code for the rule), and calls _nmod_poly_mat_mulmid; the
+ * reduced operands are views of the entries, no coefficient is copied (when
+ * res aliases pmat1 or pmat2 and an operand is reduced, the result is
+ * computed in a temporary) */
 void nmod_poly_mat_mulmid(nmod_poly_mat_t res,
                           const nmod_poly_mat_t pmat1, const nmod_poly_mat_t pmat2,
                           slong nlo, slong nhi);
@@ -141,11 +147,105 @@ void _nmod_poly_mat_mulmid(nmod_poly_mat_t res,
                            const nmod_poly_mat_t pmat2, slong len2,
                            slong nlo, slong nhi);
 
+/** Middle products by a fixed right operand.
+ *
+ * (The suffix `_right` leaves room for the same with a fixed left operand.)
+ *
+ * Precomputation for repeated middle products
+ *       res  <-  (pmat1 * pmat2 mod x^nhi') div x^nlo
+ * with pmat2 fixed, pmat1 varying with entries of length at most `len1`, nlo
+ * fixed, and nhi' at most the `nhi` given at initialization (e.g. the low
+ * products by a truncated inverse in Dixon's lifting, where pmat1 is a row
+ * vector). When the product goes through the fft_small transforms
+ * (::_nmod_poly_mat_mulmid_sd_fft_direct), the plan and the transforms of the
+ * entries of pmat2 are computed once and stored, and each product only
+ * transforms pmat1, multiplies pointwise and transforms back the result.
+ * Otherwise nothing is precomputed and each product calls
+ * ::nmod_poly_mat_mulmid.
+ *
+ * - `pmat2` must not be modified or cleared while the precomputation is in
+ *   use (it is read again by the products that do not use stored transforms)
+ * - in ::nmod_poly_mat_mulmid_precomp_right, `res` may alias `pmat1` but not
+ *   `pmat2`; if `pmat1` has an entry longer than `len1`, or if `nhi` is
+ *   larger than at initialization (it is then reduced to that value), the
+ *   result is still correct (::nmod_poly_mat_mulmid is called in the first
+ *   case)
+ * - memory: the stored transforms take about np * N doubles per entry of
+ *   pmat2, where N is the transform length (about len1 + length(pmat2), or
+ *   less for a window, see ::_nmod_poly_mat_mulmid_sd_fft_direct) and np the
+ *   number of primes (1 to 4); see the code for the bound used by
+ *   ::nmod_poly_mat_mulmid_precomp_right_init
+ */
+typedef struct
+{
+    const nmod_poly_mat_struct * pmat2;
+    slong len1;     /* bound on the lengths of the entries of pmat1 */
+    slong nlo;
+    slong nhi;
+    slong shift;    /* coefficients of pmat2 dropped below shift */
+    void * fft;     /* stored transforms, or NULL */
+} nmod_poly_mat_mulmid_precomp_right_struct;
+
+typedef nmod_poly_mat_mulmid_precomp_right_struct nmod_poly_mat_mulmid_precomp_right_t[1];
+
+/** Initializes the precomputation; stores transforms whenever they are
+ * available (fft_small transforms, and a plan exists), unless they would take
+ * more than the larger of 1 GiB and 16 times the coefficients of pmat2
+ *
+ * \todo for short operands and small dimensions, products of short
+ * polynomials or the Vandermonde routines are faster than stored transforms
+ * (see the rule of ::nmod_poly_mat_solve_series_dixon, which makes this
+ * choice itself) */
+void nmod_poly_mat_mulmid_precomp_right_init(nmod_poly_mat_mulmid_precomp_right_t pre,
+                                             const nmod_poly_mat_t pmat2,
+                                             slong len1, slong nlo, slong nhi);
+
+/** Same as ::nmod_poly_mat_mulmid_precomp_right_init, with the choice given by
+ * `method`: 0 for no precomputation, 1 for stored transforms when available
+ * (without memory bound), -1 for the automatic choice */
+void _nmod_poly_mat_mulmid_precomp_right_init(nmod_poly_mat_mulmid_precomp_right_t pre,
+                                              const nmod_poly_mat_t pmat2,
+                                              slong len1, slong nlo, slong nhi,
+                                              int method);
+
+/** Middle product `res = (pmat1 * pmat2 mod x^nhi) div x^nlo`, with pmat2
+ * and nlo those of the precomputation */
+void nmod_poly_mat_mulmid_precomp_right(nmod_poly_mat_t res,
+                                        const nmod_poly_mat_t pmat1,
+                                        const nmod_poly_mat_mulmid_precomp_right_t pre,
+                                        slong nhi);
+
+/** Whether the precomputation stores transforms */
+static inline int
+nmod_poly_mat_mulmid_precomp_right_is_fft(const nmod_poly_mat_mulmid_precomp_right_t pre)
+{
+    return pre->fft != NULL;
+}
+
+void nmod_poly_mat_mulmid_precomp_right_clear(nmod_poly_mat_mulmid_precomp_right_t pre);
+
 /** actual worker: naive method, multiply + shift+truncate */
 void _nmod_poly_mat_mulmid_naive(nmod_poly_mat_t res,
                                  const nmod_poly_mat_t pmat1, slong len1,
                                  const nmod_poly_mat_t pmat2, slong len2,
                                  slong nlo, slong nhi);
+
+/** actual worker: products of coefficient matrices, for a short pmat1
+ * - res = sum over l < len1 of A_l * B_[nlo-l, nhi-l), with A_l the
+ *   coefficient of degree l of pmat1 and B_[a, b) the coefficients a to
+ *   b-1 of the entries of pmat2: len1 products m x k x (n (nhi - nlo))
+ *   of constant matrices, for pmat1 m x k and pmat2 k x n
+ * - suited to a short pmat1 and few columns (the residual of an approximant
+ *   basis with few columns), where the other routines transform the m k
+ *   entries of pmat1 at the length of the window
+ * - output may alias input
+ *
+ * TODO see implem file for a few TODOs for this
+ */
+void _nmod_poly_mat_mulmid_coeffs(nmod_poly_mat_t res,
+                                  const nmod_poly_mat_t pmat1, slong len1,
+                                  const nmod_poly_mat_t pmat2, slong len2,
+                                  slong nlo, slong nhi);
 
 /** actual workers: middle product via the fft_small transforms, as the
  * multiplications nmod_poly_mat_mul_sd_fft_direct and
@@ -206,7 +306,8 @@ void _nmod_poly_mat_mulmid_geometric_precomp(nmod_poly_mat_t res,
  * - v1 requires that 0, 1, ..., P-1 be distinct with invertible differences
  *   (prime modulus, NMOD_POLY_CAN_USE_VANDERMONDE1(modn, P))
  * - v2 requires that 1**2, 2**2, ..., P**2 be distinct with invertible
- *   differences (prime modulus, NMOD_POLY_CAN_USE_VANDERMONDE2(modn, P))
+ *   differences, and 2 be invertible (odd prime modulus,
+ *   NMOD_POLY_CAN_USE_VANDERMONDE2(modn, P))
  * - output may alias input
  */
 void _nmod_poly_mat_mulmid_vandermonde1(nmod_poly_mat_t res,

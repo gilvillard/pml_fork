@@ -12,6 +12,7 @@
 
 #include <stdlib.h> // for qsort
 #include <flint/nmod_poly.h>
+#include <flint/nmod_vec.h>
 #include "nmod_poly_mat_utils.h"
 #include "nmod_mat_poly.h"
 #include "nmod_mat_poly_extra/impl.h"   /* _pml_transpose */
@@ -177,6 +178,236 @@ void _nmod_poly_mat_permute_columns_by_sorting_vec(nmod_poly_mat_t mat,
     nmod_poly_mat_permute_columns(mat, perm, NULL);
 }
 
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* VIEWS (SHALLOW COPIES OF ENTRIES, see impl.h)              */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+void _nmod_poly_mat_view_init_submatrix(nmod_poly_mat_t view, const nmod_poly_mat_t pmat,
+                                        const slong * ridx, slong nr,
+                                        const slong * cidx, slong nc)
+{
+    nmod_poly_mat_init(view, nr, nc, pmat->modulus);
+    for (slong i = 0; i < nr; i++)
+        for (slong j = 0; j < nc; j++)
+            *nmod_poly_mat_entry(view, i, j) =
+                *nmod_poly_mat_entry(pmat, ridx ? ridx[i] : i, cidx ? cidx[j] : j);
+}
+
+void _nmod_poly_mat_view_init_coeffs(nmod_poly_mat_t view, const nmod_poly_mat_t pmat,
+                                     slong k, slong h)
+{
+    nmod_poly_mat_init(view, pmat->r, pmat->c, pmat->modulus);
+    for (slong i = 0; i < pmat->r; i++)
+    {
+        for (slong j = 0; j < pmat->c; j++)
+        {
+            const nmod_poly_struct * p = nmod_poly_mat_entry(pmat, i, j);
+            slong len = FLINT_MIN(p->length, h) - k;
+            while (len > 0 && p->coeffs[k + len - 1] == 0)
+                len--;
+            if (len > 0)
+            {
+                nmod_poly_struct * v = nmod_poly_mat_entry(view, i, j);
+                v->coeffs = p->coeffs + k;
+                v->alloc = len;
+                v->length = len;
+            }
+        }
+    }
+}
+
+void _nmod_poly_mat_view_clear(nmod_poly_mat_t view)
+{
+    for (slong i = 0; i < view->r; i++)
+    {
+        for (slong j = 0; j < view->c; j++)
+        {
+            nmod_poly_struct * v = nmod_poly_mat_entry(view, i, j);
+            v->coeffs = NULL;
+            v->alloc = 0;
+            v->length = 0;
+        }
+    }
+    nmod_poly_mat_clear(view);
+}
+
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* EVALUATION AT A GEOMETRIC PROGRESSION, BY CHUNKS (impl.h)  */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+void _nmod_poly_mat_evaluate_geometric(nn_ptr vals, const nmod_poly_mat_t pmat, ulong z,
+                                       const nmod_geometric_progression_t G, slong npts)
+{
+    const nmod_t mod = G->mod;
+    const slong len = nmod_poly_mat_max_length(pmat);
+
+    /* zpow: powers of z, for the entries of length at least 2 */
+    nn_ptr zpow = NULL, scaled = NULL;
+    if (z != 1 && len > 1)
+    {
+        zpow = _nmod_vec_init(2 * len);
+        scaled = zpow + len;
+        zpow[0] = 1;
+        for (slong t = 1; t < len; t++)
+            zpow[t] = nmod_mul(zpow[t - 1], z, mod);
+    }
+
+    for (slong i = 0; i < pmat->r; i++)
+        for (slong j = 0; j < pmat->c; j++)
+        {
+            const nmod_poly_struct * f = nmod_poly_mat_entry(pmat, i, j);
+            nn_ptr v = vals + (i * pmat->c + j) * npts;
+            if (f->length <= 1)
+            {
+                const ulong f0 = (f->length == 1) ? f->coeffs[0] : 0;
+                for (slong k = 0; k < npts; k++)
+                    v[k] = f0;
+            }
+            else if (zpow == NULL)
+                _nmod_poly_evaluate_geometric_nmod_vec_fast_precomp(v, f->coeffs, f->length, G, npts, mod);
+            else
+            {
+                for (slong t = 0; t < f->length; t++)
+                    scaled[t] = nmod_mul(f->coeffs[t], zpow[t], mod);
+                _nmod_poly_evaluate_geometric_nmod_vec_fast_precomp(v, scaled, f->length, G, npts, mod);
+            }
+        }
+
+    if (zpow != NULL)
+        _nmod_vec_clear(zpow);
+}
+
+slong _nmod_poly_mat_evaluate_geometric_chunk_length(const nmod_poly_mat_t pmat,
+                                                     slong npts, slong chunk)
+{
+    const slong len = nmod_poly_mat_max_length(pmat);
+    if (chunk <= 0)
+    {
+        const slong entries = FLINT_MAX(pmat->r * pmat->c, 1);
+        chunk = (WORD(1) << 22) / entries;
+    }
+    return FLINT_MIN(npts, FLINT_MAX(len, chunk));
+}
+
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* COMBINED LEFT SHIFT AND ADDITION/SUBTRACTION               */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+/* c = a + x^k b if sub == 0, c = a - x^k b otherwise; k >= 0 */
+static void _nmod_poly_addsub_shift_left(nmod_poly_t c,
+                                         const nmod_poly_t a,
+                                         const nmod_poly_t b,
+                                         slong k, int sub)
+{
+    const slong lena = a->length;
+    const slong lenb = b->length;
+    const nmod_t mod = b->mod;
+
+    if (lenb == 0)
+    {
+        nmod_poly_set(c, a);
+        return;
+    }
+
+    if (c == b)  /* c may also alias a */
+    {
+        nmod_poly_t t;
+        nmod_poly_init_mod(t, mod);
+        _nmod_poly_addsub_shift_left(t, a, b, k, sub);
+        nmod_poly_swap(c, t);
+        nmod_poly_clear(t);
+        return;
+    }
+
+    /* from now on, c does not alias b (fit_length keeps a valid if c == a) */
+    const slong len = FLINT_MAX(lena, k + lenb);
+    nmod_poly_fit_length(c, len);
+
+    /* coefficients below k: those of a, then zero if length(a) < k */
+    if (c != a)
+        _nmod_vec_set(c->coeffs, a->coeffs, FLINT_MIN(lena, k));
+    if (lena < k)
+        _nmod_vec_zero(c->coeffs + lena, k - lena);
+
+    /* coefficients from k: (a div x^k) +- b; if length(a) <= k, this only
+     * copies (or negates) b, the fast path without arithmetic operations;
+     * ahi is not read in that case (and avoids offsetting a NULL pointer) */
+    const slong lenahi = FLINT_MAX(lena - k, 0);
+    nn_srcptr ahi = (lenahi > 0) ? a->coeffs + k : c->coeffs + k;
+    if (sub)
+        _nmod_poly_sub(c->coeffs + k, ahi, lenahi, b->coeffs, lenb, mod);
+    else
+        _nmod_poly_add(c->coeffs + k, ahi, lenahi, b->coeffs, lenb, mod);
+
+    _nmod_poly_set_length(c, len);
+    _nmod_poly_normalise(c);  /* cancellation if lena == k + lenb */
+}
+
+void nmod_poly_mat_add_shift_left(nmod_poly_mat_t c,
+                                  const nmod_poly_mat_t a,
+                                  const nmod_poly_mat_t b,
+                                  slong k)
+{
+    for (slong i = 0; i < c->r; i++)
+        for (slong j = 0; j < c->c; j++)
+            _nmod_poly_addsub_shift_left(nmod_poly_mat_entry(c, i, j),
+                                         nmod_poly_mat_entry(a, i, j),
+                                         nmod_poly_mat_entry(b, i, j),
+                                         k, 0);
+}
+
+void nmod_poly_mat_sub_shift_left(nmod_poly_mat_t c,
+                                  const nmod_poly_mat_t a,
+                                  const nmod_poly_mat_t b,
+                                  slong k)
+{
+    for (slong i = 0; i < c->r; i++)
+        for (slong j = 0; j < c->c; j++)
+            _nmod_poly_addsub_shift_left(nmod_poly_mat_entry(c, i, j),
+                                         nmod_poly_mat_entry(a, i, j),
+                                         nmod_poly_mat_entry(b, i, j),
+                                         k, 1);
+}
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* COMBINED RIGHT SHIFT AND TRUNCATION                        */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+/* res = (pmat div x^k) mod x^len, k >= 0 */
+void nmod_poly_mat_shift_right_trunc(nmod_poly_mat_t res,
+                                     const nmod_poly_mat_t pmat,
+                                     slong k, slong len)
+{
+    for (slong i = 0; i < res->r; i++)
+        for (slong j = 0; j < res->c; j++)
+        {
+            nmod_poly_struct * r = nmod_poly_mat_entry(res, i, j);
+            const nmod_poly_struct * p = nmod_poly_mat_entry(pmat, i, j);
+            const slong l = FLINT_MIN(p->length - k, len);
+            if (l <= 0)
+            {
+                nmod_poly_zero(r);
+                continue;
+            }
+            /* no-op if r == p, since l <= length <= alloc */
+            nmod_poly_fit_length(r, l);
+            /* forward copy, valid for r == p since k >= 0 */
+            _nmod_poly_shift_right(r->coeffs, p->coeffs, l, k);
+            _nmod_poly_set_length(r, l);
+            _nmod_poly_normalise(r);
+        }
+}
 
 /*------------------------------------------------------------*/
 /*------------------------------------------------------------*/

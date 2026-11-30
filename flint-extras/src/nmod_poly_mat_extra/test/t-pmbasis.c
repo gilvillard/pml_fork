@@ -14,6 +14,7 @@
 
 #include "nmod_poly_mat_approximant.h"
 #include "nmod_poly_mat_io.h"
+#include "nmod_poly_mat_extra/impl.h"  /* for _nmod_poly_mat_pmbasis */
 
 #include "testing_collection.h"
 
@@ -59,6 +60,38 @@ int core_test_pmbasis(nmod_poly_mat_t mat, slong order, slong * shift)
             printf("\n");
             return 0;
         }
+    }
+
+    /* the recursion with a small threshold: without Krylov leaf, the same
+       output as mbasis (the same row operations); with the Krylov leaf, an
+       approximant basis with the same shifted row degree */
+    if (res && order > 0)
+    {
+        const slong thres = 4 + order % 13;
+        slong sh_m[rdim], sh_r[rdim];
+        nmod_poly_mat_t app_m, app_r;
+        nmod_poly_mat_init(app_m, rdim, rdim, mat->modulus);
+        nmod_poly_mat_init(app_r, rdim, rdim, mat->modulus);
+        for (slong i = 0; i < rdim; i++)
+            sh_m[i] = sh_r[i] = shift[i];
+        nmod_poly_mat_mbasis(app_m, sh_m, mat, order);
+        _nmod_poly_mat_pmbasis(app_r, sh_r, mat, order, 0.0, thres);
+        if (!nmod_poly_mat_equal(app_m, app_r))
+            res = 0;
+        for (slong i = 0; i < rdim; i++)
+        {
+            if (sh_r[i] != sh_m[i] || cshift[i] != sh_m[i])
+                res = 0;
+            sh_r[i] = shift[i];
+        }
+        _nmod_poly_mat_pmbasis(app_r, sh_r, mat, order, NMOD_POLY_MAT_PMBASIS_KRYLOV_CUTOFF, thres);
+        for (slong i = 0; i < rdim; i++)
+            if (sh_r[i] != sh_m[i])
+                res = 0;
+        if (res && !nmod_poly_mat_is_approximant_basis(app_r, mat, order, shift, ROW_LOWER))
+            res = 0;
+        nmod_poly_mat_clear(app_m);
+        nmod_poly_mat_clear(app_r);
     }
 
     nmod_poly_mat_clear(appbas);
@@ -472,6 +505,17 @@ TEST_FUNCTION_START(nmod_poly_mat_pmbasis, state)
             ulong cdim = 1 + n_randint(state, 10);
             ulong order = n_randint(state, 150);
             ulong len = n_randint(state, 150);
+
+            /* every other input: few columns compared to the number of rows,
+             * so that the Krylov leaf is used, at the top of the recursion
+             * or below (n < m and n order <= c m / n^(1/3)) */
+            if (i % 2)
+            {
+                rdim = 4 + n_randint(state, 21);
+                cdim = 1 + n_randint(state, FLINT_MAX(1, rdim / 4));
+                order = n_randint(state, 400);
+                len = n_randint(state, 400);
+            }
 
             slong prime = n_randprime(state, nbits, 1);
 

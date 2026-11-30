@@ -21,6 +21,7 @@
  */
 
 #include <flint/flint.h>
+#include <flint/nmod.h>
 #include <flint/nmod_types.h>
 #include <flint/fmpz_types.h> // for fmpz_mat degree matrix
 #include <flint/nmod_poly.h> // for nmod_poly_swap
@@ -69,6 +70,56 @@ _nmod_poly_mat_window_resize_columns(nmod_poly_mat_t window, slong c)
 // deterministic test, slow; and randomized test via evaluation (not reliable for small fields)
 int nmod_poly_mat_is_unimodular(const nmod_poly_mat_t pmat);
 int nmod_poly_mat_is_unimodular_randomized(const nmod_poly_mat_t pmat, flint_rand_t state);
+
+/** @name Rank at a point
+ *
+ * For an `m x n` polynomial matrix `pmat` and an element `a` of the base
+ * field, the rank of the constant matrix `pmat(a)` is at most the rank `r` of
+ * `pmat`. It is equal to `r` unless `a` is a common root of all the `r x r`
+ * minors of `pmat`; since a nonzero such minor has degree at most `r *
+ * deg(pmat)`, this excludes at most `r * deg(pmat)` points. In particular,
+ * if the rank at some point is `min(m, n)`, then `pmat` has full rank.
+ *
+ * These functions return this rank at a point, which is a cheap lower bound
+ * on the rank of `pmat` (and is equal to it with high probability for a
+ * random point in a large field). The evaluation at `0` only reads the
+ * constant coefficients, and the evaluation at an arbitrary point costs one
+ * Horner evaluation per entry; then the rank of the `m x n` constant matrix is
+ * computed. The point `0` is frequently special, e.g. approximant bases are
+ * rank deficient at `0` (note that similarly, `1` is frequently special:
+ * interpolant bases at geometric progressions 1,q,q**2,q**3,... are
+ * rank deficient at `1`), hence there is an additional variant at the fixed
+ * point #NMOD_POLY_MAT_SOME_POINT, which is hopefully "more random" (its
+ * result is deterministic; no randomness is involved).
+ */
+//@{
+
+/** Fixed evaluation point used by #nmod_poly_mat_rank_at_some_point, reduced
+ * modulo the modulus. This is the 64-bit golden ratio constant (the integer
+ * part of `2^64 / phi`, also used in multiplicative hashing); it is only
+ * meant to be an arbitrary-looking point. */
+#define NMOD_POLY_MAT_SOME_POINT UWORD(0x9e3779b97f4a7c15)
+
+/** Returns the rank of `pmat` evaluated at `pt`, which must be
+ * reduced modulo `pmat->modulus`. */
+slong nmod_poly_mat_rank_at_point(const nmod_poly_mat_t pmat, ulong pt);
+
+/** Returns the rank of `pmat` evaluated at `0`, i.e. the rank of its
+ * constant coefficient. */
+slong nmod_poly_mat_rank_at_zero(const nmod_poly_mat_t pmat);
+
+/** Returns the rank of `pmat` evaluated at #NMOD_POLY_MAT_SOME_POINT
+ * (reduced modulo `pmat->modulus`). */
+NMOD_POLY_MAT_INLINE slong
+nmod_poly_mat_rank_at_some_point(const nmod_poly_mat_t pmat)
+{
+    if (pmat->r == 0 || pmat->c == 0)
+        return 0;
+    const nmod_t mod = nmod_poly_mat_entry(pmat, 0, 0)->mod;
+    return nmod_poly_mat_rank_at_point(pmat, nmod_set_ui(NMOD_POLY_MAT_SOME_POINT, mod));
+}
+
+//@} // doxygen group: Rank at a point
 
 // rotate rows of mat from i to j (requirement: 0 <= i <= j < mat->r)
 // and apply the corresponding transformation to vec (requirement: j < len(vec))
@@ -373,11 +424,43 @@ nmod_poly_mat_permute_columns(nmod_poly_mat_t mat,
  *  `smat`), this parameter may alias the corresponding IN parameter (`pvec` or
  *  `pmat`).
  *
- * \todo 
- *   - versions with different shifting orders on rows/columns; 
- *   - shiftAdd, shiftSub
+ * \todo versions with different shifting orders on rows/columns
  */
 //@{
+
+/** Computes `c = a + x^k b`, for polynomial matrices `a`, `b`, `c` with the
+ * same dimensions and modulus, and `k` nonnegative (assumed, not checked).
+ * The OUT parameter `c` may alias `a` and/or `b`.
+ *
+ * For entries such that `length(a) <= k`, there is no addition: the
+ * coefficients of `b` are copied into the coefficients of degree `k` and more
+ * of `c` (this is the typical use, for building a polynomial matrix chunk by
+ * chunk as in x-adic lifting or Newton iteration, with `c` aliasing `a`). In
+ * that case, the cost per entry is linear in `k - length(a) + length(b)`,
+ * instead of `k + length(b)` for a left shift followed by an addition.
+ */
+void nmod_poly_mat_add_shift_left(nmod_poly_mat_t c,
+                                  const nmod_poly_mat_t a,
+                                  const nmod_poly_mat_t b,
+                                  slong k);
+
+/** Computes `c = a - x^k b`; same as ::nmod_poly_mat_add_shift_left otherwise
+ * (for entries such that `length(a) <= k`, the opposites of the coefficients
+ * of `b` are copied). */
+void nmod_poly_mat_sub_shift_left(nmod_poly_mat_t c,
+                                  const nmod_poly_mat_t a,
+                                  const nmod_poly_mat_t b,
+                                  slong k);
+
+/** Computes `res = (pmat div x^k) mod x^len`.
+ *
+ * The OUT parameter `res` may alias `pmat`. The integer `k` is assumed
+ * nonnegative (not checked); if `len` is nonpositive, `res` is zero.
+ */
+void nmod_poly_mat_shift_right_trunc(nmod_poly_mat_t res,
+                                     const nmod_poly_mat_t pmat,
+                                     slong k,
+                                     slong len);
 
 /** Computes the left `n`-shift `svec` of the polynomial vector `pvec` */
 // TODO
@@ -431,38 +514,59 @@ nmod_poly_mat_permute_columns(nmod_poly_mat_t mat,
  *  are `f[hi]`, `f[hi-1]`, ..., `f[0]`. This definition can be extended for
  *  negative `hi` by considering that this reverse polynomial is zero.
  *
- *  In the functions below, when there is an OUT parameter `rmat`, it may alias
- *  the IN parameter `pmat`.
+ *  In the functions below, when there is an OUT parameter `rmat`, it must
+ *  have the same dimensions as the IN parameter `pmat`, and it may alias it.
+ *
+ *  Size of the integers (see @ref IntegerSizes): the bounds `hi` are assumed
+ *  to be less than `WORD_MAX` (the computation uses `hi + 1`). Note also that
+ *  the output entries have length up to `hi + 1` (or up to `order`, for the
+ *  truncated version), and memory is allocated accordingly.
  *
  */
 //@{
 
 /** Computes the matrix reverse `rmat` of a polynomial matrix `pmat`, with
- * respect to a bound `hi` (see @ref Reverse for more details).
- */
-//TODO
-//void reverse(nmod_poly_mat_t rmat, nmod_poly_mat_t pmat, long hi);
+ * respect to a bound `hi` (see @ref Reverse for more details). */
+void nmod_poly_mat_reverse(nmod_poly_mat_t rmat, const nmod_poly_mat_t pmat, slong hi);
 
 /** Computes the matrix reverse `rmat` of a polynomial matrix `pmat`, with
- * respect to the degree of `pmat` (see @ref Reverse for more details).
- */
-//TODO
-//inline void reverse(nmod_poly_mat_t rmat, nmod_poly_mat_t pmat)
-//{ reverse(rmat, pmat, deg(pmat)); }
+ * respect to the degree of `pmat` (see @ref Reverse for more details). */
+NMOD_POLY_MAT_INLINE void
+nmod_poly_mat_reverse_degree(nmod_poly_mat_t rmat, const nmod_poly_mat_t pmat)
+{
+    nmod_poly_mat_reverse(rmat, pmat, nmod_poly_mat_degree(pmat));
+}
 
 /** Computes the matrix reverse `rmat` of a polynomial matrix `pmat`, with
  * respect to a list of bounds `hi` for each row (see @ref Reverse for more
- * details). The length of `hi` must be the number of rows of `pmat`.
- */
-//TODO
-//void row_reverse(nmod_poly_mat_t rmat, nmod_poly_mat_t  pmat, long * hi);
+ * details). The length of `hi` must be the number of rows of `pmat`. */
+void nmod_poly_mat_reverse_rowwise(nmod_poly_mat_t rmat, const nmod_poly_mat_t pmat, const slong * hi);
 
 /** Computes the matrix reverse `rmat` of a polynomial matrix `pmat`, with
- * respect to a list of bounds `hi` for each column (see @ref Reverse for more
- * details). The length of `hi` must be the number of columns of `pmat`.
+ * respect to a list of bounds `hi` for each column (see @ref Reverse for
+ * more details). The length of `hi` must be the number of columns of `pmat`.
  */
-//TODO
-//void col_reverse(nmod_poly_mat_t rmat, nmod_poly_mat_t pmat, long * hi);
+void nmod_poly_mat_reverse_columnwise(nmod_poly_mat_t rmat, const nmod_poly_mat_t pmat, const slong * hi);
+
+/** General version: the entry `(i,j)` of `rmat` is the reverse of the entry
+ * `(i,j)` of `pmat` with respect to the bound `rhi[i] + chi[j]`, truncated
+ * at order `order`, that is, its coefficient of degree `k` is the coefficient
+ * of degree `rhi[i] + chi[j] - k` of the entry `(i,j)` of `pmat`, for `0 <=
+ * k <= rhi[i] + chi[j]` and `k < order` (no truncation if `order` is
+ * negative; the entry is zero if the bound is negative or if `order` is
+ * zero). Either of `rhi` and `chi` may be `NULL`, meaning all zero. The sums
+ * `rhi[i] + chi[j]` are assumed to be computed without overflow and to be
+ * less than `WORD_MAX` (see @ref Reverse).
+ *
+ * Shifted reversal: for a shift `s` (on the columns) and `d = rdeg_s(pmat)`,
+ * taking `rhi = d` and `chi = -s` gives `x^d pmat(1/x) x^{-s}` (with `x^d` and
+ * `x^{-s}` the diagonal matrices of the corresponding powers of `x`), a
+ * polynomial matrix whose constant coefficient is the `s`-leading matrix of
+ * `pmat`. Truncating it at some order gives the expansion of `pmat` "at
+ * infinity" up to that order.
+ */
+void nmod_poly_mat_reverse_trunc(nmod_poly_mat_t rmat, const nmod_poly_mat_t pmat,
+                                 const slong * rhi, const slong * chi, slong order);
 
 //@} // doxygen group: Reverse
 
@@ -518,6 +622,15 @@ void nmod_poly_mat_rand_degree_matrix(nmod_poly_mat_t mat,
  *
  *  For definitions of pivot profiles, pivot indices and pivot degrees,
  *  see @ref Pivots and @ref MatrixForms.
+ *
+ *  Size of the integers (see @ref IntegerSizes): the random Popov form
+ *  functions compute degree constraints `pivdeg[i] + shift[pivind[i]] -
+ *  shift[j]` (minus one, for some entries), and assume `max(pivdeg) +
+ *  max(shift) <= WORD_MAX` and `max(pivdeg) + max(shift) - min(shift) <
+ *  WORD_MAX`; for example, both hold if all entries of `pivdeg` and all
+ *  `|shift[j]|` are at most `WORD_MAX / 4`. Note that the output entries may
+ *  have degree up to `max(pivdeg) + max(shift) - min(shift)`, and memory is
+ *  allocated accordingly.
  */
 //@{
 
@@ -625,6 +738,148 @@ nmod_poly_mat_set_from_mat_poly(nmod_poly_mat_t pmat,
 }
 
 //@} // doxygen group: Conversion from constant matrix and matrix polynomial
+
+
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+/* LINEARIZATION                                              */
+/*------------------------------------------------------------*/
+/*------------------------------------------------------------*/
+
+/** @name Linearization by blocks of columns or rows
+ * \anchor Linearization
+ *
+ * Let `pmat` be an `m x n` polynomial matrix.
+ *
+ * Columns. Let `orders` be an array of `n` nonnegative integers `d_b =
+ * orders[b]`, and let `D = d_0 + ... + d_{n-1}` and `D_b = d_0 + ... +
+ * d_{b-1}`. The column linearization of `pmat` with respect to `orders` is the
+ * `m x D` constant matrix `cmat` whose block of columns `D_b, ..., D_b + d_b -
+ * 1` holds the coefficients of degree `0, ..., d_b - 1` of column `b` of
+ * `pmat`: `cmat[i, D_b + k]` is the coefficient of degree `k` of `pmat[i, b]`,
+ * for `0 <= i < m` and `0 <= k < d_b`.
+ *
+ * Rows. Likewise, with `orders` an array of `m` nonnegative integers `d_a =
+ * orders[a]`, `D = d_0 + ... + d_{m-1}` and `D_a = d_0 + ... + d_{a-1}`, the
+ * row linearization of `pmat` is the `D x n` constant matrix `cmat` such that
+ * `cmat[D_a + k, j]` is the coefficient of degree `k` of `pmat[a, j]`, for
+ * `0 <= k < d_a` and `0 <= j < n`.
+ *
+ * In both cases, coefficients of degree `d_b` (resp. `d_a`) or more are
+ * ignored, missing ones are zero, and a zero order gives an empty block. The
+ * `polynomialize` functions are the inverses: column `b` (resp. row `a`) of
+ * the polynomial matrix they compute has degree less than `d_b` (resp. `d_a`).
+ *
+ * Products by a constant matrix: for a constant matrix `A` with `m` columns,
+ * the column linearization of `A * pmat` is `A * cmat`; for a constant matrix
+ * `B` with `n` rows, the row linearization of `pmat * B` is `cmat * B` (see
+ * ::nmod_poly_mat_mul_left_nmod_mat and ::nmod_poly_mat_mul_right_nmod_mat).
+ *
+ * The orders are assumed to be nonnegative, and `cmat` to have the dimensions
+ * above (not checked). Either matrix may be a window.
+ */
+//@{
+
+/** Sets `cmat` to the column linearization of `pmat` with respect to
+ * `orders`, of length `pmat->c` (see @ref Linearization). All entries of
+ * `cmat` are written: it needs no zero initialization. */
+void nmod_poly_mat_linearize_columns(nmod_mat_t cmat,
+                                     const nmod_poly_mat_t pmat,
+                                     const slong * orders);
+
+/** Inverse of ::nmod_poly_mat_linearize_columns: sets `pmat` to the
+ * polynomial matrix whose entry `(i, b)` is the sum of `cmat[i, D_b + k] x^k`
+ * for `0 <= k < d_b` (see @ref Linearization). */
+void nmod_poly_mat_polynomialize_columns(nmod_poly_mat_t pmat,
+                                         const nmod_mat_t cmat,
+                                         const slong * orders);
+
+/** Sets `cmat` to the row linearization of `pmat` with respect to `orders`,
+ * of length `pmat->r` (see @ref Linearization). All entries of `cmat` are
+ * written: it needs no zero initialization. */
+void nmod_poly_mat_linearize_rows(nmod_mat_t cmat,
+                                  const nmod_poly_mat_t pmat,
+                                  const slong * orders);
+
+/** Inverse of ::nmod_poly_mat_linearize_rows: sets `pmat` to the polynomial
+ * matrix whose entry `(a, j)` is the sum of `cmat[D_a + k, j] x^k` for `0 <= k
+ * < d_a` (see @ref Linearization). */
+void nmod_poly_mat_polynomialize_rows(nmod_poly_mat_t pmat,
+                                      const nmod_mat_t cmat,
+                                      const slong * orders);
+
+//@} // doxygen group: Linearization by blocks of columns or rows
+
+/** @name Expansion in x^d-adic form by blocks of columns or rows
+ * \anchor Expansion
+ *
+ * This is the analogue of the linearization (see @ref Linearization) where
+ * the pieces are polynomials of degree less than `d` instead of constants;
+ * `d = 1` gives the linearization, with constant polynomials as entries.
+ *
+ * Let `pmat` be an `m x n` polynomial matrix and `d` a positive integer.
+ *
+ * Columns. Let `orders` be an array of `n` nonnegative integers, and let
+ * `e_b = ceil(orders[b] / d)`, `E = e_0 + ... + e_{n-1}` and `E_b = e_0 +
+ * ... + e_{b-1}`. The x^d-adic expansion of `pmat` by blocks of columns with
+ * respect to `orders` is the `m x E` polynomial matrix `epmat` such that
+ * `epmat[i, E_b + k] = (pmat[i, b] div x^{k d}) mod x^{min(d, orders[b] - k
+ * d)}`, for `0 <= i < m` and `0 <= k < e_b`; thus `pmat[i, b] mod
+ * x^{orders[b]}` is the sum of the `epmat[i, E_b + k] x^{k d}` for `0 <= k <
+ * e_b`.
+ *
+ * Rows. Likewise, with `orders` an array of `m` nonnegative integers, `e_a =
+ * ceil(orders[a] / d)`, `E = e_0 + ... + e_{m-1}` and `E_a = e_0 + ... +
+ * e_{a-1}`, the expansion by blocks of rows is the `E x n` polynomial matrix
+ * `epmat` such that `epmat[E_a + k, j] = (pmat[a, j] div x^{k d}) mod x^{min(d,
+ * orders[a] - k d)}`, for `0 <= k < e_a` and `0 <= j < n`.
+ *
+ * The `compress` functions go back: they set `pmat[i, b]` to the sum of the
+ * `epmat[i, E_b + k] x^{k d}` for `0 <= k < e_b` (resp. `pmat[a, j]` to the sum
+ * of the `epmat[E_a + k, j] x^{k d}`), without truncation. The entries of
+ * `epmat` may have degree `d` or more, the overlapping parts being added. For
+ * example, if column `b` of `pmat` has degree less than `orders[b]` for each
+ * `b` and `epmat` is its expansion by blocks of columns, then compressing `A *
+ * epmat` gives `A * pmat`, for any polynomial matrix `A` with `m` columns
+ * (likewise, by blocks of rows, compressing `epmat * B` gives `pmat * B`).
+ *
+ * The orders are assumed to be nonnegative, `d` positive, and `epmat` to have
+ * the dimensions above (not checked). `epmat` must not alias `pmat`; either
+ * may be a window.
+ */
+//@{
+
+/** Sets `epmat` to the x^d-adic expansion of `pmat` by blocks of columns,
+ * with respect to `orders`, of length `pmat->c` (see @ref Expansion). */
+void nmod_poly_mat_expand_columns(nmod_poly_mat_t epmat,
+                                  const nmod_poly_mat_t pmat,
+                                  const slong * orders,
+                                  slong d);
+
+/** Sets `pmat[i, b]` to the sum of the `epmat[i, E_b + k] x^{k d}` for `0 <= k
+ * < e_b` (see @ref Expansion): the inverse of
+ * ::nmod_poly_mat_expand_columns on its outputs. */
+void nmod_poly_mat_compress_columns(nmod_poly_mat_t pmat,
+                                    const nmod_poly_mat_t epmat,
+                                    const slong * orders,
+                                    slong d);
+
+/** Sets `epmat` to the x^d-adic expansion of `pmat` by blocks of rows, with
+ * respect to `orders`, of length `pmat->r` (see @ref Expansion). */
+void nmod_poly_mat_expand_rows(nmod_poly_mat_t epmat,
+                               const nmod_poly_mat_t pmat,
+                               const slong * orders,
+                               slong d);
+
+/** Sets `pmat[a, j]` to the sum of the `epmat[E_a + k, j] x^{k d}` for `0 <= k
+ * < e_a` (see @ref Expansion): the inverse of ::nmod_poly_mat_expand_rows on
+ * its outputs. */
+void nmod_poly_mat_compress_rows(nmod_poly_mat_t pmat,
+                                 const nmod_poly_mat_t epmat,
+                                 const slong * orders,
+                                 slong d);
+
+//@} // doxygen group: Expansion in x^d-adic form by blocks of columns or rows
 
 #ifdef __cplusplus
 }
