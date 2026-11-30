@@ -78,27 +78,34 @@ void nmod_T_ctx_phi_T(nmod_poly_t phi1, nmod_poly_t phi2, const nmod_T_ctx_struc
     nmod_poly_div(phi1, T->scale, g);
 
     /* phi2: a random 2x2 minor of scale * T, via two random row combinations
-       (randU) applied to the same two random columns above */
+       (randU) applied to the same two random columns above. The coefficients of randU are
+       uniform (2026-11-30: they were drawn by n_randtest, which favours 0, 1 and other
+       special values, so randU was singular often enough, mostly in dimension 2, to give a
+       zero minor, phi2 = 1, and a spurious "width > 1"); a zero minor is redrawn a few
+       times before being accepted (rank(T) <= 1). */
     nmod_poly_mat_t randU;
     nmod_poly_mat_init(randU, 2, r, prime);
-    for (slong i = 0; i < r; i++)
-    {
-        nmod_poly_set_coeff_ui(nmod_poly_mat_entry(randU, 0, i), 0, n_randtest(state) % prime);
-        nmod_poly_set_coeff_ui(nmod_poly_mat_entry(randU, 1, i), 0, n_randtest(state) % prime);
-    }
-
     nmod_poly_mat_t P1, P2;
     nmod_poly_mat_init(P1, 2, 1, prime);
     nmod_poly_mat_init(P2, 2, 1, prime);
-    nmod_poly_mat_mul(P1, randU, colT1);
-    nmod_poly_mat_mul(P2, randU, colT2);
-
     nmod_poly_t tp1, tp2;
     nmod_poly_init(tp1, prime);
     nmod_poly_init(tp2, prime);
-    nmod_poly_mul(tp1, nmod_poly_mat_entry(P1, 0, 0), nmod_poly_mat_entry(P2, 1, 0));
-    nmod_poly_mul(tp2, nmod_poly_mat_entry(P1, 1, 0), nmod_poly_mat_entry(P2, 0, 0));
-    nmod_poly_sub(tp1, tp1, tp2);
+    for (int attempt = 0; attempt < 4; attempt++)
+    {
+        for (slong i = 0; i < r; i++)
+        {
+            nmod_poly_set_coeff_ui(nmod_poly_mat_entry(randU, 0, i), 0, n_randint(state, prime));
+            nmod_poly_set_coeff_ui(nmod_poly_mat_entry(randU, 1, i), 0, n_randint(state, prime));
+        }
+        nmod_poly_mat_mul(P1, randU, colT1);
+        nmod_poly_mat_mul(P2, randU, colT2);
+        nmod_poly_mul(tp1, nmod_poly_mat_entry(P1, 0, 0), nmod_poly_mat_entry(P2, 1, 0));
+        nmod_poly_mul(tp2, nmod_poly_mat_entry(P1, 1, 0), nmod_poly_mat_entry(P2, 0, 0));
+        nmod_poly_sub(tp1, tp1, tp2);
+        if (!nmod_poly_is_zero(tp1))
+            break;
+    }
 
     nmod_poly_div(tp1, tp1, T->scale);
     nmod_poly_gcd_hgcd(g, tp1, T->scale);
