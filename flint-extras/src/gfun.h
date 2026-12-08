@@ -672,6 +672,14 @@ void nmod_symprod_pseudo_Krylov_naive(nmod_poly_mat_t K, ulong n,
 slong nmod_symprod_naive(nmod_poly_mat_t LT, const nmod_poly_mat_t L1,
                          const nmod_poly_mat_t L2, const slong n);
 
+/* L1 (x) L2 by K + lifting (2026-12-08): naive K padded to phi^{n-1}, kernel vector
+ * by nmod_poly_mat_kernel_vector_lift with Bostan's degree bound
+ * (r1 r2 - r1 - r2 + 2)(d1 r2 + d2 r1). n = r1*r2 + 1 required. Returns nz (1, or 0
+ * if K has rank < r1*r2); LT (n x n) gets the operator in column 0 (primitive,
+ * monic on its entry of highest degree). */
+slong nmod_symprod_naive_lift(nmod_poly_mat_t LT, const nmod_poly_mat_t L1,
+                              const nmod_poly_mat_t L2, const slong n);
+
 /* Series route, gfun/symprod_series.c. The target degree is calibrated for
  * GENERIC inputs, r1, r2 >= 2 and n = r1*r2 + 1 only (for r_i = 1 it
  * underestimates by 1-2, absorbed by the margin); a too-small target throws.

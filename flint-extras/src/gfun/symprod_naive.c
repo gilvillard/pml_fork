@@ -10,6 +10,8 @@
     <https://www.gnu.org/licenses/>.
 */
 
+#include <stdlib.h>
+#include <time.h>
 #include <flint/nmod_poly.h>
 
 #include "nmod_poly_mat_extra.h"
@@ -162,5 +164,82 @@ slong nmod_symprod_naive(nmod_poly_mat_t LT, const nmod_poly_mat_t L1,
     nmod_poly_clear(m1);
     nmod_poly_clear(m2);
 
+    return nz;
+}
+
+
+/** Symmetric product L1 (x) L2 by K + lifting (2026-12-08), as
+ *  nmod_algeq_to_diffeq_naive_lift and nmod_telescoper_naive_lift: the
+ *  fraction-free K of nmod_symprod_pseudo_Krylov_naive, columns padded to
+ *  the common phi^{n-1}, kernel vector by nmod_poly_mat_kernel_vector_lift.
+ *  n = r1*r2 + 1 is required (one-dimensional kernel; the generic case).
+ *
+ *  Degree bound passed to the lifting: Bostan's
+ *  beta = (r1 r2 - r1 - r2 + 2)(d1 r2 + d2 r1), d_i = deg L_i (max degree of
+ *  its coefficients) [A. Bostan, PhD thesis 2003, Chap. 10, Thm. 18]. Unlike
+ *  for algeqtodiffeq, deg K = (n-1) deg phi is far below deg L here. If the
+ *  bound is too small, the lifting doubles it; its result is checked
+ *  (K eta = 0) in any case.
+ *
+ *  Returns nz (1, or 0 if K has rank < r1*r2, e.g. L1 = L2, or no kernel
+ *  vector is found); LT (n x n, initialized) gets the operator
+ *  sum_l LT[l][0] d^l in column 0, primitive and monic on its entry of
+ *  highest degree, other columns zero. */
+slong nmod_symprod_naive_lift(nmod_poly_mat_t LT, const nmod_poly_mat_t L1,
+                              const nmod_poly_mat_t L2, const slong n)
+{
+    ulong prime = nmod_poly_mat_modulus(L1);
+    slong r1 = L1->r - 1, r2 = L2->r - 1;
+    slong R = r1 * r2;
+
+    if (n != R + 1)
+        flint_throw(FLINT_DOMERR, "nmod_symprod_naive_lift: n must be r1*r2 + 1 "
+                    "(the lifting computes a one-dimensional kernel)\n");
+
+    /* same per-call seeding as nmod_algeq_to_diffeq_naive_lift */
+    flint_rand_t state;
+    flint_rand_init(state);
+    srand((unsigned int) clock());
+    flint_rand_set_seed(state, rand(), rand());
+
+    nmod_poly_t phi, m1, m2, tpol;
+    nmod_poly_init(phi, prime);
+    nmod_poly_init(m1, prime);
+    nmod_poly_init(m2, prime);
+    nmod_symprod_setup(phi, m1, m2, L1, L2);
+
+    nmod_poly_mat_t K, eta;
+    nmod_poly_mat_init(K, R, n, prime);
+    nmod_symprod_pseudo_Krylov_naive(K, n, L1, L2, phi, m1, m2);
+
+    /* column j represents phi^j theta^j(e_1): times phi^{(n-1)-j} */
+    nmod_poly_init(tpol, prime);
+    nmod_poly_one(tpol);
+    for (slong j = n - 2; j >= 0; j--)
+    {
+        nmod_poly_mul(tpol, tpol, phi);
+        for (slong i = 0; i < R; i++)
+            nmod_poly_mul(nmod_poly_mat_entry(K, i, j), nmod_poly_mat_entry(K, i, j), tpol);
+    }
+
+    slong d1 = nmod_poly_mat_degree(L1), d2 = nmod_poly_mat_degree(L2);
+    slong beta = (R - r1 - r2 + 2) * (d1 * r2 + d2 * r1);
+
+    nmod_poly_mat_init(eta, n, 1, prime);
+    slong nz = nmod_poly_mat_kernel_vector_lift(eta, K, FLINT_MAX(beta, 1),
+                                                NMOD_GFUN_SERIES_SOLVE_BASE, state) ? 1 : 0;
+
+    nmod_poly_mat_zero(LT);
+    if (nz)
+        for (slong j = 0; j < n; j++)
+            nmod_poly_swap(nmod_poly_mat_entry(LT, j, 0), nmod_poly_mat_entry(eta, j, 0));
+
+    nmod_poly_mat_clear(K);
+    nmod_poly_mat_clear(eta);
+    nmod_poly_clear(tpol);
+    nmod_poly_clear(phi);
+    nmod_poly_clear(m1);
+    nmod_poly_clear(m2);
+    flint_rand_clear(state);
     return nz;
 }
